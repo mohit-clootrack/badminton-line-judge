@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<title>Badminton Line Judge</title>
+<style>
+  :root {
+    --bg: #0e1116;
+    --panel: rgba(20, 24, 31, 0.92);
+    --accent: #36d399;
+    --out: #ff4d4f;
+    --in: #36d399;
+    --warn: #fbbf24;
+    --text: #e6edf3;
+    --muted: #9aa7b4;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    overflow: hidden; touch-action: manipulation;
+  }
+  #stage {
+    position: fixed; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+    background: #000;
+  }
+  video, #overlay {
+    position: absolute; top: 50%; left: 50%;
+    transform: translate(-50%, -50%);
+    max-width: 100%; max-height: 100%;
+  }
+  #overlay { z-index: 2; touch-action: none; }
+  video { z-index: 1; }
+
+  /* Big call banner */
+  #call {
+    position: fixed; top: 0; left: 0; right: 0;
+    text-align: center; z-index: 6;
+    font-weight: 800; letter-spacing: 2px;
+    padding: 14px 0; font-size: 13vw; line-height: 1;
+    text-shadow: 0 2px 14px rgba(0,0,0,0.6);
+    opacity: 0; transition: opacity .15s; pointer-events: none;
+  }
+  #call.show { opacity: 1; }
+  #call.out  { color: var(--out); }
+  #call.in   { color: var(--in); }
+  #call.close{ color: var(--warn); font-size: 8vw; }
+
+  /* Top status pill */
+  #status {
+    position: fixed; top: 10px; left: 50%; transform: translateX(-50%);
+    z-index: 5; background: var(--panel); border: 1px solid rgba(255,255,255,.08);
+    padding: 7px 14px; border-radius: 999px; font-size: 14px; color: var(--muted);
+    max-width: 92vw; text-align: center; backdrop-filter: blur(8px);
+  }
+
+  /* Bottom control bar */
+  #bar {
+    position: fixed; bottom: 0; left: 0; right: 0; z-index: 5;
+    background: var(--panel); backdrop-filter: blur(10px);
+    border-top: 1px solid rgba(255,255,255,.08);
+    padding: 10px calc(10px + env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom)) calc(10px + env(safe-area-inset-left));
+    display: flex; flex-wrap: wrap; gap: 8px; justify-content: center;
+  }
+  button {
+    flex: 1 1 auto; min-width: 88px; padding: 13px 10px;
+    font-size: 15px; font-weight: 600; border-radius: 12px;
+    border: 1px solid rgba(255,255,255,.12); background: #1b212b; color: var(--text);
+    transition: background .12s, transform .05s;
+  }
+  button:active { transform: scale(.97); }
+  button.primary { background: var(--accent); color: #062014; border-color: transparent; }
+  button.armed   { background: var(--out); color: #fff; }
+  button.done    { background: #243; border-color: var(--accent); }
+  button:disabled { opacity: .4; }
+
+  #hint {
+    position: fixed; bottom: 96px; left: 50%; transform: translateX(-50%);
+    z-index: 5; background: rgba(0,0,0,.6); color: #fff; padding: 10px 16px;
+    border-radius: 12px; font-size: 15px; max-width: 90vw; text-align: center;
+    transition: opacity .2s;
+  }
+
+  /* Settings drawer */
+  #gear {
+    position: fixed; top: 10px; right: calc(10px + env(safe-area-inset-right)); z-index: 5;
+    width: 40px; height: 40px; border-radius: 50%; padding: 0; font-size: 18px;
+    background: var(--panel); flex: none;
+  }
+  #settings {
+    position: fixed; top: 58px; right: calc(10px + env(safe-area-inset-right)); z-index: 7;
+    background: var(--panel); border: 1px solid rgba(255,255,255,.1);
+    border-radius: 14px; padding: 14px; width: 260px; display: none;
+    backdrop-filter: blur(10px);
+  }
+  #settings.show { display: block; }
+  #settings label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 3px; }
+  #settings input[type=range] { width: 100%; }
+  #settings .val { color: var(--accent); font-weight: 600; }
+
+  /* Start gate */
+  #gate {
+    position: fixed; inset: 0; z-index: 20; background: var(--bg);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    text-align: center; padding: 24px;
+  }
+  #gate h1 { font-size: 26px; margin: 0 0 6px; }
+  #gate p  { color: var(--muted); max-width: 360px; line-height: 1.5; font-size: 15px; }
+  #gate button { flex: none; margin-top: 22px; padding: 16px 32px; font-size: 18px; }
+  #err { color: var(--out); margin-top: 16px; font-size: 14px; max-width: 360px; display:none; }
+</style>
+</head>
+<body>
+
+<div id="stage">
+  <video id="video" playsinline muted autoplay></video>
+  <canvas id="overlay"></canvas>
+</div>
+
+<div id="call"></div>
+<div id="status">Loading…</div>
+<div id="hint"></div>
+
+<button id="gear">⚙︎</button>
+<div id="settings">
+  <label>Green tolerance <span class="val" id="tolV">35</span>°</label>
+  <input type="range" id="tol" min="10" max="80" value="35">
+  <label>Min shuttle size <span class="val" id="minV">10</span></label>
+  <input type="range" id="minSize" min="2" max="60" value="10">
+  <label>Max shuttle size <span class="val" id="maxV">900</span></label>
+  <input type="range" id="maxSize" min="200" max="4000" value="900" step="50">
+  <label>"Too close" band <span class="val" id="bandV">3</span>%</label>
+  <input type="range" id="band" min="0" max="12" value="3">
+  <label>Min speed to track <span class="val" id="spdV">25</span></label>
+  <input type="range" id="spd" min="2" max="100" value="25">
+</div>
+
+<div id="bar">
+  <button id="btnLine">1 · Set Line</button>
+  <button id="btnOut" disabled>2 · Out Side</button>
+  <button id="btnColor" disabled>3 · Tap Shuttle</button>
+  <button id="btnArm" class="primary" disabled>Arm</button>
+  <button id="btnReset">Reset</button>
+</div>
+
+<div id="gate">
+  <h1>🏸 Badminton Line Judge</h1>
+  <p>Prop your phone low at one end, looking <b>straight down a single line</b>. Then calibrate the line, the out-side, and your shuttle's green. Tap to start the camera.</p>
+  <button id="btnStart" class="primary">Start Camera</button>
+  <div id="err"></div>
+</div>
+
+<script>
+"use strict";
+(function () {
+  // ---------- elements ----------
+  const video = document.getElementById('video');
+  const overlay = document.getElementById('overlay');
+  const octx = overlay.getContext('2d');
+  const statusEl = document.getElementById('status');
+  const hintEl = document.getElementById('hint');
+  const callEl = document.getElementById('call');
+  const gate = document.getElementById('gate');
+  const errEl = document.getElementById('err');
+
+  // offscreen processing canvas (small for speed)
+  const proc = document.createElement('canvas');
+  const pctx = proc.getContext('2d', { willReadFrequently: true });
+  const PW = 240; // processing width
+  let PH = 180;
+
+  // ---------- settings ----------
+  const cfg = { tol: 35, minSize: 10, maxSize: 900, band: 3, spd: 25 };
+  function bindSlider(id, key, valId, fmt) {
+    const s = document.getElementById(id), v = document.getElementById(valId);
+    s.addEventListener('input', () => { cfg[key] = +s.value; v.textContent = fmt ? fmt(s.value) : s.value; });
+  }
+  bindSlider('tol','tol','tolV'); bindSlider('minSize','minSize','minV');
+  bindSlider('maxSize','maxSize','maxV'); bindSlider('band','band','bandV');
+  bindSlider('spd','spd','spdV');
+  document.getElementById('gear').onclick = () =>
+    document.getElementById('settings').classList.toggle('show');
+
+  // ---------- calibration state (all normalized 0..1) ----------
+  let line = null;        // {x1,y1,x2,y2}
+  let outSign = 1;        // sign of side() that means OUT
+  let target = null;      // {h,s,v} sampled shuttle green
+  let mode = 'idle';      // 'line' | 'out' | 'color' | 'idle'
+  let lineTmp = [];       // temp points while setting line
+  let armed = false;
+
+  // ---------- detection runtime ----------
+  let track = [];         // recent {x,y,t} normalized centroids
+  let state = 'WAIT';     // WAIT -> FLYING -> cooldown
+  let lastCall = 0;
+
+  // ---------- helpers ----------
+  function setStatus(t) { statusEl.textContent = t; }
+  function hint(t) { hintEl.textContent = t || ''; hintEl.style.opacity = t ? 1 : 0; }
+
+  function rgb2hsv(r, g, b) {
+    r /= 255; g /= 255; b /= 255;
+    const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+    let h = 0;
+    if (d !== 0) {
+      if (max === r) h = ((g - b) / d) % 6;
+      else if (max === g) h = (b - r) / d + 2;
+      else h = (r - g) / d + 4;
+      h *= 60; if (h < 0) h += 360;
+    }
+    return [h, max === 0 ? 0 : d / max, max];
+  }
+  function hueDist(a, b) { const d = Math.abs(a - b) % 360; return d > 180 ? 360 - d : d; }
+
+  // signed side of point vs line (in any consistent coords)
+  function side(px, py, L) {
+    return (L.x2 - L.x1) * (py - L.y1) - (L.y2 - L.y1) * (px - L.x1);
+  }
+  // perpendicular distance point->line, normalized units
+  function perpDist(px, py, L) {
+    const dx = L.x2 - L.x1, dy = L.y2 - L.y1;
+    const len = Math.hypot(dx, dy) || 1e-6;
+    return Math.abs((px - L.x1) * dy - (py - L.y1) * dx) / len;
+  }
+
+  // ---------- speech ----------
+  let voiceReady = false;
+  function primeVoice() {
+    if (!('speechSynthesis' in window)) return;
+    const u = new SpeechSynthesisUtterance(' ');
+    u.volume = 0; speechSynthesis.speak(u); voiceReady = true;
+  }
+  function say(t) {
+    if (!('speechSynthesis' in window)) return;
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(t);
+    u.rate = 1.05; u.pitch = 1; u.volume = 1;
+    speechSynthesis.speak(u);
+  }
+
+  // ---------- camera ----------
+  async function startCamera() {
+    errEl.style.display = 'none';
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false
+      });
+      video.srcObject = stream;
+      await video.play();
+      primeVoice();
+      gate.style.display = 'none';
+      requestAnimationFrame(loop);
+      sizeCanvases();
+      setStatus('Step 1 — tap "Set Line", then tap the two ends of your line.');
+      hint('Tap "Set Line" below');
+    } catch (e) {
+      errEl.style.display = 'block';
+      errEl.innerHTML = 'Camera blocked: <b>' + (e && e.name || e) + '</b>.<br>' +
+        'On iPhone the page must be opened over <b>https</b> (not a file://). ' +
+        'Host it (e.g. GitHub Pages) and allow camera access.';
+    }
+  }
+
+  function sizeCanvases() {
+    const vw = video.videoWidth || 1280, vh = video.videoHeight || 720;
+    // match overlay to displayed video box
+    const rect = video.getBoundingClientRect();
+    overlay.width = rect.width; overlay.height = rect.height;
+    overlay.style.width = rect.width + 'px'; overlay.style.height = rect.height + 'px';
+    PH = Math.round(PW * vh / vw);
+    proc.width = PW; proc.height = PH;
+  }
+  window.addEventListener('resize', () => setTimeout(sizeCanvases, 200));
+  window.addEventListener('orientationchange', () => setTimeout(sizeCanvases, 400));
+
+  // ---------- tap / drag calibration ----------
+  function evtNorm(e) {
+    const rect = overlay.getBoundingClientRect();
+    const p = (e.touches && e.touches[0]) || (e.changedTouches && e.changedTouches[0]) || e;
+    return {
+      x: Math.min(1, Math.max(0, (p.clientX - rect.left) / rect.width)),
+      y: Math.min(1, Math.max(0, (p.clientY - rect.top) / rect.height))
+    };
+  }
+  function onTap(e) {
+    if (mode === 'idle') return;
+    e.preventDefault();
+    const n = evtNorm(e);
+    if (mode === 'line') {
+      lineTmp.push(n);
+      if (lineTmp.length === 2) {
+        line = { x1: lineTmp[0].x, y1: lineTmp[0].y, x2: lineTmp[1].x, y2: lineTmp[1].y };
+        lineTmp = []; mode = 'idle';
+        document.getElementById('btnOut').disabled = false;
+        setStatus('Step 2 — tap "Out Side", then tap the side that is OUT.');
+        hint('Now tap "Out Side"');
+      }
+    } else if (mode === 'out') {
+      outSign = Math.sign(side(n.x, n.y, line)) || 1;
+      mode = 'idle';
+      document.getElementById('btnColor').disabled = false;
+      setStatus('Step 3 — tap "Tap Shuttle", then tap the green top of the shuttle.');
+      hint('Now tap "Tap Shuttle"');
+    } else if (mode === 'color') {
+      sampleColorAt(n);
+    }
+  }
+  overlay.addEventListener('touchstart', onTap, { passive: false });
+  overlay.addEventListener('click', onTap);
+
+  function sampleColorAt(n) {
+    // read a small patch from processing canvas at normalized point
+    const px = Math.round(n.x * PW), py = Math.round(n.y * PH);
+    const r = 3, x0 = Math.max(0, px - r), y0 = Math.max(0, py - r);
+    const w = Math.min(PW - x0, r * 2 + 1), h = Math.min(PH - y0, r * 2 + 1);
+    const d = pctx.getImageData(x0, y0, w, h).data;
+    let H = 0, S = 0, V = 0, c = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      const [hh, ss, vv] = rgb2hsv(d[i], d[i + 1], d[i + 2]);
+      H += hh; S += ss; V += vv; c++;
+    }
+    target = { h: H / c, s: S / c, v: V / c };
+    mode = 'idle';
+    document.getElementById('btnArm').disabled = false;
+    setStatus('Calibrated (green hue ≈ ' + Math.round(target.h) + '°). Tap "Arm" to begin judging.');
+    hint('Tap "Arm" to start');
+  }
+
+  // ---------- buttons ----------
+  document.getElementById('btnStart').onclick = startCamera;
+  document.getElementById('btnLine').onclick = () => {
+    lineTmp = []; mode = 'line';
+    setStatus('Tap the FIRST end of the line, then the SECOND end.');
+    hint('Tap the two ends of the line');
+  };
+  document.getElementById('btnOut').onclick = () => {
+    if (!line) return; mode = 'out';
+    setStatus('Tap anywhere on the side that should be called OUT.');
+    hint('Tap the OUT side');
+  };
+  document.getElementById('btnColor').onclick = () => {
+    mode = 'color';
+    setStatus('Hold the shuttle in view and tap its GREEN top.');
+    hint('Tap the green top of the shuttle');
+  };
+  const armBtn = document.getElementById('btnArm');
+  armBtn.onclick = () => {
+    if (!line || !target) return;
+    armed = !armed;
+    armBtn.textContent = armed ? 'ARMED — Stop' : 'Arm';
+    armBtn.classList.toggle('armed', armed);
+    primeVoice();
+    if (armed) { state = 'WAIT'; track = []; setStatus('🟢 ARMED — watching the line…'); hint(''); say('Ready'); }
+    else { setStatus('Paused.'); }
+  };
+  document.getElementById('btnReset').onclick = () => {
+    line = null; target = null; outSign = 1; armed = false; mode = 'idle';
+    lineTmp = []; track = []; state = 'WAIT';
+    armBtn.textContent = 'Arm'; armBtn.classList.remove('armed');
+    document.getElementById('btnOut').disabled = true;
+    document.getElementById('btnColor').disabled = true;
+    armBtn.disabled = true;
+    setStatus('Reset. Tap "Set Line" to calibrate again.');
+    hint('Tap "Set Line"');
+    showCall('', '');
+  };
+
+  // ---------- call banner ----------
+  let callTimer = null;
+  function showCall(text, cls) {
+    callEl.textContent = text;
+    callEl.className = text ? 'show ' + cls : '';
+    clearTimeout(callTimer);
+    if (text) callTimer = setTimeout(() => { callEl.className = ''; }, 2200);
+  }
+
+  // ---------- detection: find green shuttle blob in current frame ----------
+  function detectBlob() {
+    pctx.drawImage(video, 0, 0, PW, PH);
+    const img = pctx.getImageData(0, 0, PW, PH);
+    const d = img.data;
+    let sx = 0, sy = 0, count = 0;
+    let minx = PW, miny = PH, maxx = 0, maxy = 0;
+    const tol = cfg.tol;
+    const sMin = Math.max(0.18, (target.s || 0.4) * 0.45);
+    const vMin = 0.18;
+    for (let y = 0; y < PH; y++) {
+      for (let x = 0; x < PW; x++) {
+        const i = (y * PW + x) * 4;
+        const r = d[i], g = d[i + 1], b = d[i + 2];
+        // quick reject: green must dominate
+        if (g < r - 4 || g < b - 4) continue;
+        const [h, s, v] = rgb2hsv(r, g, b);
+        if (s < sMin || v < vMin) continue;
+        if (hueDist(h, target.h) > tol) continue;
+        sx += x; sy += y; count++;
+        if (x < minx) minx = x; if (x > maxx) maxx = x;
+        if (y < miny) miny = y; if (y > maxy) maxy = y;
+      }
+    }
+    if (count < cfg.minSize || count > cfg.maxSize) return null;
+    // bounding box sanity: shuttle blob shouldn't fill width (that's a leg/wall)
+    if ((maxx - minx) > PW * 0.6 || (maxy - miny) > PH * 0.7) return null;
+    return {
+      x: (sx / count) / PW,         // centroid normalized
+      y: (sy / count) / PH,
+      // contact point ≈ bottom-centre of green blob (cork leads downward on landing)
+      cx: ((minx + maxx) / 2) / PW,
+      cy: maxy / PH,
+      count
+    };
+  }
+
+  // ---------- main loop ----------
+  function loop() {
+    requestAnimationFrame(loop);
+    if (video.readyState < 2) return;
+    if (overlay.width === 0) sizeCanvases();
+
+    octx.clearRect(0, 0, overlay.width, overlay.height);
+    drawOverlay();
+
+    if (!armed || !line || !target) return;
+
+    const now = performance.now();
+    const blob = detectBlob();
+
+    if (blob) {
+      // velocity vs previous sample (pixels of processing space per frame-ish)
+      let speed = 0;
+      if (track.length) {
+        const p = track[track.length - 1];
+        speed = Math.hypot((blob.x - p.x) * PW, (blob.y - p.y) * PH) / Math.max(1, (now - p.t) / 16);
+      }
+      track.push({ x: blob.cx, y: blob.cy, t: now, speed });
+      if (track.length > 12) track.shift();
+
+      // mark detection
+      octx.strokeStyle = '#36d399'; octx.lineWidth = 3;
+      octx.beginPath();
+      octx.arc(blob.cx * overlay.width, blob.cy * overlay.height, 16, 0, 7); octx.stroke();
+
+      if (state === 'WAIT' && speed >= cfg.spd) state = 'FLYING';
+    } else {
+      // blob lost — if we were flying, the shuttle landed/occluded -> make the call
+      if (state === 'FLYING' && track.length >= 2 && now - lastCall > 1500) {
+        finalizeCall(now);
+      }
+      // decay track when nothing seen for a while
+      if (track.length && now - track[track.length - 1].t > 500) track = [];
+    }
+
+    // also finalize if it visibly settled (low speed near a stable point)
+    if (state === 'FLYING' && track.length >= 4) {
+      const recent = track.slice(-3);
+      const slow = recent.every(p => p.speed < cfg.spd * 0.35);
+      if (slow && now - lastCall > 1500) finalizeCall(now);
+    }
+  }
+
+  function finalizeCall(now) {
+    // use the lowest (landing) sample as the contact point
+    let contact = track[0];
+    for (const p of track) if (p.y > contact.y) contact = p;
+    const dist = perpDist(contact.x, contact.y, line);     // normalized
+    const sgn = Math.sign(side(contact.x, contact.y, line)) || 1;
+    const bandN = cfg.band / 100;
+
+    let text, cls, speech;
+    if (dist < bandN) { text = 'TOO CLOSE'; cls = 'close'; speech = 'Too close to call'; }
+    else if (sgn === outSign) { text = 'OUT'; cls = 'out'; speech = 'Out'; }
+    else { text = 'IN'; cls = 'in'; speech = 'In'; }
+
+    showCall(text, cls);
+    say(speech);
+    setStatus('Call: ' + text + ' — watching for next shot…');
+    lastCall = now; state = 'WAIT'; track = [];
+  }
+
+  // ---------- overlay drawing ----------
+  function drawOverlay() {
+    const W = overlay.width, H = overlay.height;
+    // line being set (temp points)
+    if (mode === 'line' && lineTmp.length === 1) {
+      const p = lineTmp[0];
+      octx.fillStyle = '#fbbf24';
+      octx.beginPath(); octx.arc(p.x * W, p.y * H, 8, 0, 7); octx.fill();
+    }
+    if (!line) return;
+    const x1 = line.x1 * W, y1 = line.y1 * H, x2 = line.x2 * W, y2 = line.y2 * H;
+
+    // shade the OUT side faintly
+    if (target || true) {
+      // midpoint + normal to indicate out side
+      const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+      const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy) || 1;
+      const nx = -dy / len, ny = dx / len;
+      const dir = outSign; // which way is out
+      octx.fillStyle = 'rgba(255,77,79,0.10)';
+      octx.beginPath();
+      octx.moveTo(x1, y1); octx.lineTo(x2, y2);
+      octx.lineTo(x2 + nx * dir * W, y2 + ny * dir * H);
+      octx.lineTo(x1 + nx * dir * W, y1 + ny * dir * H);
+      octx.closePath(); octx.fill();
+      // OUT label
+      octx.fillStyle = 'rgba(255,77,79,0.9)';
+      octx.font = 'bold 16px -apple-system, sans-serif';
+      octx.fillText('OUT', mx + nx * dir * 40 - 14, my + ny * dir * 40 + 6);
+    }
+    // the line itself
+    octx.strokeStyle = '#ffffff'; octx.lineWidth = 4;
+    octx.setLineDash([10, 6]);
+    octx.beginPath(); octx.moveTo(x1, y1); octx.lineTo(x2, y2); octx.stroke();
+    octx.setLineDash([]);
+    octx.fillStyle = '#fff';
+    octx.beginPath(); octx.arc(x1, y1, 6, 0, 7); octx.fill();
+    octx.beginPath(); octx.arc(x2, y2, 6, 0, 7); octx.fill();
+  }
+})();
+</script>
+</body>
+</html>
